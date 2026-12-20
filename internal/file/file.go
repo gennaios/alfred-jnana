@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"encoding/xml"
 	"io"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	fitz "github.com/gen2brain/go-fitz"
@@ -58,6 +60,12 @@ func (f *File) Close() {
 }
 
 func (f *File) Bookmarks() ([]*Bookmark, error) {
+	if strings.EqualFold(filepath.Ext(f.Path), ".epub") {
+		if items, err := f.epubBookmarks(); err == nil && len(items) > 0 {
+			return items, nil
+		}
+	}
+
 	if f.doc == nil {
 		doc, err := fitz.New(f.Path)
 		if err != nil {
@@ -81,25 +89,190 @@ func (f *File) Bookmarks() ([]*Bookmark, error) {
 		items = append(items, &Bookmark{
 			Title:       strings.TrimSpace(entry.Title),
 			Section:     "",
-			Destination: itoa(page),
+			Destination: strconv.Itoa(page),
 			Page:        page,
 		})
 	}
 	return items, nil
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+type ncxDoc struct {
+	NavMap struct {
+		NavPoints []ncxNavPoint `xml:"navPoint"`
+	} `xml:"navMap"`
+}
+
+type ncxNavPoint struct {
+	NavLabel struct {
+		Text string `xml:"text"`
+	} `xml:"navLabel"`
+	Content struct {
+		Src string `xml:"src,attr"`
+	} `xml:"content"`
+	Children []ncxNavPoint `xml:"navPoint"`
+}
+
+func flattenNavPoints(points []ncxNavPoint, baseDir string, section string, out *[]*Bookmark) {
+	for _, np := range points {
+		title := strings.TrimSpace(np.NavLabel.Text)
+		src := strings.TrimSpace(np.Content.Src)
+		dest := src
+		if src != "" && baseDir != "" {
+			// Preserve fragment (#id) if present while resolving relative path
+			if hashIdx := strings.IndexByte(src, '#'); hashIdx >= 0 {
+				filePart := path.Clean(path.Join(baseDir, src[:hashIdx]))
+				dest = filePart + src[hashIdx:]
+			} else {
+				dest = path.Clean(path.Join(baseDir, src))
+			}
+		}
+		if title != "" && dest != "" {
+			*out = append(*out, &Bookmark{
+				Title:       title,
+				Section:     section,
+				Destination: dest,
+				Page:        1,
+			})
+		}
+		nextSection := section
+		if title != "" {
+			nextSection = title
+		}
+		if len(np.Children) > 0 {
+			flattenNavPoints(np.Children, baseDir, nextSection, out)
+		}
 	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + (n % 10))
-		n /= 10
+}
+
+type navXhtmlDoc struct {
+	Body struct {
+		Navs []struct {
+			Type string `xml:"type,attr"`
+			Role string `xml:"role,attr"`
+			Ol   *navOl `xml:"ol"`
+		} `xml:"nav"`
+	} `xml:"body"`
+}
+
+type navOl struct {
+	Lis []navLi `xml:"li"`
+}
+
+type navLi struct {
+	A   *struct {
+		Href  string `xml:"href,attr"`
+		Value string `xml:",chardata"`
+	} `xml:"a"`
+	Span *struct {
+		Value string `xml:",chardata"`
+	} `xml:"span"`
+	Ol *navOl `xml:"ol"`
+}
+
+func flattenNavOl(ol *navOl, baseDir string, section string, out *[]*Bookmark) {
+	if ol == nil {
+		return
 	}
-	return string(buf[i:])
+	for _, li := range ol.Lis {
+		var title, href string
+		if li.A != nil {
+			title = strings.TrimSpace(li.A.Value)
+			href = strings.TrimSpace(li.A.Href)
+		} else if li.Span != nil {
+			title = strings.TrimSpace(li.Span.Value)
+		}
+		dest := href
+		if href != "" && baseDir != "" {
+			if hashIdx := strings.IndexByte(href, '#'); hashIdx >= 0 {
+				filePart := path.Clean(path.Join(baseDir, href[:hashIdx]))
+				dest = filePart + href[hashIdx:]
+			} else {
+				dest = path.Clean(path.Join(baseDir, href))
+			}
+		}
+		if title != "" && dest != "" {
+			*out = append(*out, &Bookmark{
+				Title:       title,
+				Section:     section,
+				Destination: dest,
+				Page:        1,
+			})
+		}
+		nextSection := section
+		if title != "" {
+			nextSection = title
+		}
+		if li.Ol != nil {
+			flattenNavOl(li.Ol, baseDir, nextSection, out)
+		}
+	}
+}
+
+func (f *File) epubBookmarks() ([]*Bookmark, error) {
+	r, err := zip.OpenReader(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+
+	var items []*Bookmark
+	for _, zf := range r.File {
+		lower := strings.ToLower(zf.Name)
+		if strings.HasSuffix(lower, ".ncx") {
+			rc, err := zf.Open()
+			if err != nil {
+				continue
+			}
+			data, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				continue
+			}
+			var doc ncxDoc
+			if xml.Unmarshal(data, &doc) == nil && len(doc.NavMap.NavPoints) > 0 {
+				baseDir := path.Dir(zf.Name)
+				if baseDir == "." {
+					baseDir = ""
+				}
+				flattenNavPoints(doc.NavMap.NavPoints, baseDir, "", &items)
+				if len(items) > 0 {
+					return items, nil
+				}
+			}
+		}
+	}
+
+	for _, zf := range r.File {
+		lower := strings.ToLower(zf.Name)
+		if strings.Contains(lower, "nav") && (strings.HasSuffix(lower, ".xhtml") || strings.HasSuffix(lower, ".html")) {
+			rc, err := zf.Open()
+			if err != nil {
+				continue
+			}
+			data, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				continue
+			}
+			var doc navXhtmlDoc
+			if xml.Unmarshal(data, &doc) == nil {
+				baseDir := path.Dir(zf.Name)
+				if baseDir == "." {
+					baseDir = ""
+				}
+				for _, nav := range doc.Body.Navs {
+					if nav.Type == "toc" || strings.Contains(nav.Role, "doc-toc") || nav.Type == "" {
+						flattenNavOl(nav.Ol, baseDir, "", &items)
+						if len(items) > 0 {
+							return items, nil
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return nil, nil
 }
 
 func TrimMetadata(vals []string) []string {
@@ -113,8 +286,8 @@ func TrimMetadata(vals []string) []string {
 	return out
 }
 
-func (f *File) initEpubMetadata(path string) error {
-	r, err := zip.OpenReader(path)
+func (f *File) initEpubMetadata(epubPath string) error {
+	r, err := zip.OpenReader(epubPath)
 	if err != nil {
 		return err
 	}
