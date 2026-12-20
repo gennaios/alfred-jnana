@@ -58,3 +58,12 @@ func TestStringForSQLiteSanitization(t *testing.T) {
 		t.Fatalf("unexpected negated FTS query: %q", got)
 	}
 }
+
+func TestStringForSQLiteEdgeCases(t *testing.T) {
+	if got := StringForSQLite(`AND OR NOT ***`); got != "" {
+		t.Fatalf("expected empty query for operator/punctuation-only input, got %q", got)
+	}
+	if got := StringForSQLite(`yoga AND meditation`); got != `"yoga"* AND "meditation"*` {
+		t.Fatalf("unexpected boolean AND query: %q", got)
+	}
+}

@@ -115,6 +115,10 @@ func sanitizeFTSToken(tok string) string {
 	return strings.TrimSpace(cleaned)
 }
 
+func isFTSJoinOp(tok string) bool {
+	return tok == "AND" || tok == "OR"
+}
+
 func StringForSQLite(query string) string {
 	terms := strings.Fields(strings.TrimSpace(query))
 	if len(terms) == 0 {
@@ -129,13 +133,14 @@ func StringForSQLite(query string) string {
 				esc := strings.ReplaceAll(neg, `"`, `""`)
 				out = append(out, `NOT "`+esc+`"*`)
 			}
-		case term == "AND" || term == "OR" || term == "NOT" || term == "and" || term == "or" || term == "not":
-			out = append(out, strings.ToUpper(term))
-		case strings.ContainsAny(term, ".-"):
-			safe := sanitizeFTSToken(term)
-			if safe != "" {
-				esc := strings.ReplaceAll(safe, `"`, `""`)
-				out = append(out, `"`+esc+`"*`)
+		case term == "AND" || term == "OR" || term == "and" || term == "or":
+			op := strings.ToUpper(term)
+			if len(out) > 0 && !isFTSJoinOp(out[len(out)-1]) && out[len(out)-1] != "NOT" {
+				out = append(out, op)
+			}
+		case term == "NOT" || term == "not":
+			if len(out) == 0 || !isFTSJoinOp(out[len(out)-1]) {
+				out = append(out, "NOT")
 			}
 		default:
 			safe := sanitizeFTSToken(term)
@@ -144,6 +149,10 @@ func StringForSQLite(query string) string {
 				out = append(out, `"`+esc+`"*`)
 			}
 		}
+	}
+	// Trim any trailing standalone join or unary NOT operator
+	for len(out) > 0 && (isFTSJoinOp(out[len(out)-1]) || out[len(out)-1] == "NOT") {
+		out = out[:len(out)-1]
 	}
 	return fmt.Sprint(strings.Join(out, " "))
 }
