@@ -570,17 +570,18 @@
 				<key>focusedappvariablename</key>
 				<string></string>
 				<key>hotkey</key>
-				<integer>5</integer>
+				<integer>8</integer>
 				<key>hotmod</key>
-				<integer>1048576</integer>
+				<integer>262144</integer>
 				<key>hotstring</key>
-				<string>G</string>
+				<string>C</string>
 				<key>leftcursor</key>
 				<false/>
 				<key>modsmode</key>
 				<integer>0</integer>
 				<key>relatedApps</key>
 				<array>
+					<string>com.garyyuen.Buddhi</string>
 					<string>com.adobe.Acrobat.Pro</string>
 					<string>com.calibre-ebook.ebook-viewer</string>
 					<string>com.apple.Preview</string>
@@ -608,8 +609,12 @@
 		if theQuery ends with "pdf" then			-- PDF open per active app			if activeApp = "Preview" then				tell application "Preview"
 					open POSIX file theQuery				end tell			else if activeApp = "AdobeAcrobat" then				tell application "Adobe Acrobat"					open (quoted form of theQuery)				end tell
 			end if
-		else
+		else if activeApp = "Veda" then
 			-- EPUB
+			tell application "Buddhi"
+				open epub theQuery
+			end tell
+		else
 			do shell script "./jnana openfile " &amp; (quoted form of theQuery)
 		end if
 
@@ -704,6 +709,7 @@
 				<integer>0</integer>
 				<key>relatedApps</key>
 				<array>
+					<string>com.garyyuen.Buddhi</string>
 					<string>com.adobe.Acrobat.Pro</string>
 					<string>com.calibre-ebook.ebook-viewer</string>
 					<string>com.apple.Preview</string>
@@ -763,16 +769,20 @@ on run argv	set theQuery to item 1 of argv
 		else			set cmd to "./jnana bmf " &amp; (quoted form of theFile) &amp; " " &amp; (quoted form of theQuery)
 		end if
 	else
-		-- all bookmarks		if activeApp is equal to "ebook-viewer" then			set cmd to "./jnana epub"
+		-- all bookmarks		if activeApp is equal to "ebook-viewer" then
+			set cmd to "./jnana epub"
 		else
 			set cmd to "./jnana bm " &amp; (quoted form of theFile)		end if	end if	
 	return do shell script cmdend runon getFile(activeApp)
-	if activeApp is equal to "Preview" then		return my Preview()	else if activeApp is equal to "AdobeAcrobat" then		return my AdobeAcrobat()	else if activeApp is equal to "Skim" then		return my Skim()	else		display notification "Some other app!"
+	if activeApp is equal to "Preview" then		return my Preview()	else if activeApp is equal to "AdobeAcrobat" then		return my AdobeAcrobat()	else if activeApp is equal to "Skim" then		return my Skim()	else if activeApp is equal to "Buddhi" then		return my Veda()	else		display notification "Some other app!"
 	end if
 
 	return ""
 end getFile
-on Preview()	tell application "Preview"		return path of document 1 as text	end tellend Previewon AdobeAcrobat()	tell application "Adobe Acrobat"		set currentFile to file alias of active doc	end tell	return POSIX path of currentFileend AdobeAcrobat-- on Skim()--  	tell application "Skim"--  		set currentFile to file of document 1--  	end tell--  	return POSIX path of currentFile-- end Skim</string>
+on Preview()	tell application "Preview"		return path of document 1 as text	end tellend Previewon AdobeAcrobat()	tell application "Adobe Acrobat"		set currentFile to file alias of active doc	end tell	return POSIX path of currentFileend AdobeAcrobat-- on Skim()--  	tell application "Skim"--  		set currentFile to file of document 1--  	end tell--  	return POSIX path of currentFile-- end Skim
+
+on Veda()	tell application "Buddhi"		set currentFile to epub path
+	end tell	return POSIX path of currentFileend Veda</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>
@@ -824,7 +834,10 @@ end getFile
 				<key>escaping</key>
 				<integer>68</integer>
 				<key>script</key>
-				<string>on run argv	set theQuery to item 1 of argv		tell application "System Events"		set activeApp to name of first application process whose frontmost is true				if activeApp = "Preview" then			keystroke "g" using {option down, command down} -- ⌥⌘G			keystroke theQuery			delay 0.25			keystroke return			keystroke return		else if activeApp = "ebook-viewer" then			do shell script "./jnana openepub " &amp; (quoted form of theQuery)			--		else if activeApp = "Skim" then			--			tell application "Skim"			--				set thePage to theQuery			--				tell document 1 to go to page (thePage as integer)			--			end tell		else if activeApp = "AdobeAcrobat" then			tell application "Adobe Acrobat"				set thePage to theQuery				-- tell PDF Window 1 to goto page (thePage as integer)				tell PDF Window of active doc to goto page (thePage as integer)			end tell		else			display notification "Some other app!"		end if	end tell	set theFile to (system attribute "JNANA_FILE")
+				<string>on run argv	set theQuery to item 1 of argv		tell application "System Events"		set activeApp to name of first application process whose frontmost is true
+				if activeApp = "Preview" then			keystroke "g" using {option down, command down} -- ⌥⌘G			keystroke theQuery			delay 0.25			keystroke return			keystroke return		else if activeApp = "ebook-viewer" then			do shell script "./jnana openepub " &amp; (quoted form of theQuery)			--		else if activeApp = "Skim" then			--			tell application "Skim"			--				set thePage to theQuery			--				tell document 1 to go to page (thePage as integer)			--			end tell		else if activeApp = "Buddhi" then			tell application "Buddhi"
+				 go location theQuery
+			end tell		else if activeApp = "AdobeAcrobat" then			tell application "Adobe Acrobat"				set thePage to theQuery				-- tell PDF Window 1 to goto page (thePage as integer)				tell PDF Window of active doc to goto page (thePage as integer)			end tell		else			display notification "Some other app!"		end if	end tell	set theFile to (system attribute "JNANA_FILE")
 	-- update date read (date_accessed)
 	do shell script "./jnana updateread " &amp; (quoted form of theFile)		--	-- remove variable for currently opened file	--		set bundleID to (system attribute "alfred_workflow_bundleid")	tell application id "com.runningwithcrayons.Alfred" 
 		-- remove configuration "JNANA_FILE" in workflow bundleID
@@ -950,7 +963,13 @@ end run</string>
 				<key>escaping</key>
 				<integer>68</integer>
 				<key>script</key>
-				<string>on run argv	set theQuery to item 1 of argv		--	-- save query string	--		set queryString to (system attribute "JNANA_QUERY")	do shell script "./jnana savequery " &amp; (quoted form of queryString)		--	-- Split file and page/title destination	--		set AppleScript's text item delimiters to " "	set results to my explode("/Page:", theQuery)	set theFile to item 1 of results as string	set thePage to item 2 of results as string	set fileAlias to POSIX file theFile as Unicode text		--	-- vary actions by active app	--		if fileAlias ends with ".pdf" then		tell application "Finder" to open file fileAlias	else		set tocDestination to quoted form of thePage		do shell script "./jnana openepub " &amp; tocDestination &amp; " " &amp; quoted form of theFile		return	end if		tell application "System Events"		set activeApp to name of first application process whose frontmost is true		log "Active app : " &amp; activeApp	end tell		if activeApp = "Preview" then		delay 0.25		tell application "Preview"			try				tell application "System Events"					keystroke "g" using {option down, command down} -- ⌥⌘G					keystroke thePage					keystroke return					keystroke return				end tell			end try		end tell	else if activeApp = "AdobeAcrobat" then		my open_acrobat(fileAlias, thePage)		--	else if activeApp = "Skim" then		--		tell application "Skim"		--			tell document 1 to go to page thePage		--		end tell	else		display notification "Some other app!"	end if
+				<string>on run argv	set theQuery to item 1 of argv	
+	tell application "System Events"		set activeApp to name of first application process whose frontmost is true		log "Active app : " &amp; activeApp	end tell
+	--	-- save query string	--		set queryString to (system attribute "JNANA_QUERY")	do shell script "./jnana savequery " &amp; (quoted form of queryString)		--	-- Split file and page/title destination	--		set AppleScript's text item delimiters to " "	set results to my explode("/Page:", theQuery)	set theFile to item 1 of results as string	set thePage to item 2 of results as string	set fileAlias to POSIX file theFile as Unicode text		--	-- vary actions by active app	--		if fileAlias ends with ".pdf" then		tell application "Finder" to open file fileAlias	else if activeApp = "Buddhi" then
+		tell application "Buddhi"
+			   open epub theFile at location thePage
+		end tell
+	else		set tocDestination to quoted form of thePage		do shell script "./jnana openepub " &amp; tocDestination &amp; " " &amp; quoted form of theFile		return	end if		tell application "System Events"		set activeApp to name of first application process whose frontmost is true		log "Active app : " &amp; activeApp	end tell		if activeApp = "Preview" then		delay 0.25		tell application "Preview"			try				tell application "System Events"					keystroke "g" using {option down, command down} -- ⌥⌘G					keystroke thePage					keystroke return					keystroke return				end tell			end try		end tell	else if activeApp = "AdobeAcrobat" then		my open_acrobat(fileAlias, thePage)		--	else if activeApp = "Skim" then		--		tell application "Skim"		--			tell document 1 to go to page thePage		--		end tell	else if fileAlias ends with ".pdf" then		display notification "Some other app!"	end if
 
 	-- update date read (date_accessed)
 	do shell script "./jnana updateread " &amp; (quoted form of theFile)end runon open_acrobat(theFile, thePage)	set documentOpened to false		tell application "Adobe Acrobat"		set documentName to ""				-- Switch to document and page if open		repeat with theDoc in documents			set filePath to file alias of theDoc			set posixPath to POSIX path of theFile						if (filePath as string) is equal to (theFile as string) then				set documentName to name of theDoc				try					bring to front document documentName				end try				tell PDF Window of document documentName to goto page (thePage as integer)				set documentOpened to true				exit repeat			end if		end repeat				if documentOpened is not true then			open file theFile options "page=" &amp; thePage		end if	end tellend open_acrobaton explode(delimiter, input)	local delimiter, input, ASTID	set ASTID to AppleScript's text item delimiters	try		set AppleScript's text item delimiters to delimiter		set input to text items of input		set AppleScript's text item delimiters to ASTID		return input --&gt; list	on error eMsg number eNum		set AppleScript's text item delimiters to ASTID		error "Can't explode: " &amp; eMsg number eNum	end tryend explode</string>
@@ -982,7 +1001,7 @@ end run</string>
 				<key>hotkey</key>
 				<integer>11</integer>
 				<key>hotmod</key>
-				<integer>1048576</integer>
+				<integer>262144</integer>
 				<key>hotstring</key>
 				<string>B</string>
 				<key>leftcursor</key>
@@ -1032,10 +1051,8 @@ end run</string>
 				<string>Getting bookmarks...</string>
 				<key>script</key>
 				<string>on run argv
-	if (system attribute "USE_JNANA2") is false then
-		return do shell script "./jnana all " &amp; quoted form of item 1 of argv
-	else 
-		return do shell script "./jnana2 -a " &amp; quoted form of item 1 of argv	end ifend run</string>
+	return do shell script "./jnana all " &amp; quoted form of item 1 of argv
+end run</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>
@@ -1079,6 +1096,7 @@ end run</string>
 				<integer>0</integer>
 				<key>relatedApps</key>
 				<array>
+					<string>com.garyyuen.Buddhi</string>
 					<string>com.adobe.Acrobat.Pro</string>
 					<string>com.calibre-ebook.ebook-viewer</string>
 					<string>com.apple.Preview</string>
@@ -1238,7 +1256,7 @@ end AdobeAcrobat</string>
 				<key>hotkey</key>
 				<integer>1</integer>
 				<key>hotmod</key>
-				<integer>1179648</integer>
+				<integer>1310720</integer>
 				<key>hotstring</key>
 				<string>S</string>
 				<key>leftcursor</key>
@@ -1282,6 +1300,7 @@ end AdobeAcrobat</string>
 				<integer>0</integer>
 				<key>relatedApps</key>
 				<array>
+					<string>com.garyyuen.Buddhi</string>
 					<string>com.adobe.Acrobat.Pro</string>
 					<string>com.calibre-ebook.ebook-viewer</string>
 					<string>com.apple.Preview</string>
@@ -1394,6 +1413,7 @@ end AdobeAcrobat</string>
 				<key>relatedApps</key>
 				<array>
 					<string>com.parallels.desktop.console</string>
+					<string>com.garyyuen.Buddhi</string>
 					<string>com.adobe.Acrobat.Pro</string>
 					<string>com.calibre-ebook.ebook-viewer</string>
 					<string>com.apple.Preview</string>
@@ -1513,8 +1533,8 @@ end AdobeAcrobat</string>
 				<integer>0</integer>
 				<key>relatedApps</key>
 				<array>
-					<string>net.sourceforge.skim-app.skim</string>
 					<string>com.smileonmymac.PDFpenPro</string>
+					<string>net.sourceforge.skim-app.skim</string>
 					<string>com.apple.Preview</string>
 				</array>
 				<key>relatedAppsMode</key>
@@ -1537,13 +1557,26 @@ end AdobeAcrobat</string>
 				<key>script</key>
 				<string>on run argv
 	set newFileName to item 1 of argv
+	set newFileName to my replace_chars(newFileName, ": ", "_ ")
+
 	set theFile to do shell script "echo " &amp; quoted form of (system attribute "JNANA_FILE") &amp; " | iconv -f UTF-8-MAC -t MACROMAN"
 	tell application "Finder"
 		set fileAlias to POSIX file theFile as alias
 		set name of fileAlias to newFileName &amp; ".pdf"
 	end tell
 		--	-- remove variable for currently opened file	--		set bundleID to (system attribute "alfred_workflow_bundleid")	tell application "Alfred 5" to remove configuration "JNANA_FILE" in workflow bundleID
-end run</string>
+end run
+
+on replace_chars(this_text, search_string, replacement_string)
+	if this_text contains the search_string then
+		set AppleScript's text item delimiters to the search_string
+		set the item_list to every text item of this_text
+		set AppleScript's text item delimiters to the replacement_string
+		set this_text to the item_list as string
+		set AppleScript's text item delimiters to ""
+	end if
+	return this_text
+end replace_chars</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>
@@ -1636,6 +1669,8 @@ on replace_chars(this_text, search_string, replacement_string)	set AppleScript'
 				</array>
 				<key>elselabel</key>
 				<string>else</string>
+				<key>hideelse</key>
+				<false/>
 			</dict>
 			<key>type</key>
 			<string>alfred.workflow.utility.conditional</string>
@@ -1871,8 +1906,8 @@ end runon Preview()	tell application "Preview"		return path of document 1 as
 				<key>relatedApps</key>
 				<array>
 					<string>com.apple.Preview</string>
-					<string>com.smileonmymac.PDFpenPro</string>
 					<string>net.sourceforge.skim-app.skim</string>
+					<string>com.smileonmymac.PDFpenPro</string>
 				</array>
 				<key>relatedAppsMode</key>
 				<integer>1</integer>
@@ -2507,415 +2542,426 @@ Repo :  https://github.com/gennaios/alfred-jnana</string>
 		<key>02F55D27-DE1F-48B6-BE78-73B6B6A8887E</key>
 		<dict>
 			<key>xpos</key>
-			<integer>350</integer>
+			<real>350</real>
 			<key>ypos</key>
-			<integer>360</integer>
+			<real>360</real>
 		</dict>
 		<key>0821D1A6-6D82-454D-9FC5-0A9AE2965879</key>
 		<dict>
 			<key>xpos</key>
-			<integer>235</integer>
+			<real>235</real>
 			<key>ypos</key>
-			<integer>1345</integer>
+			<real>1345</real>
 		</dict>
 		<key>137CFF78-DC4F-42A9-805A-C27E22CB145A</key>
 		<dict>
 			<key>xpos</key>
-			<integer>785</integer>
+			<real>785</real>
 			<key>ypos</key>
-			<integer>650</integer>
+			<real>650</real>
 		</dict>
 		<key>1A6B1D31-7866-45F6-8534-8683D33B258E</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1355</integer>
+			<real>1355</real>
 			<key>ypos</key>
-			<integer>800</integer>
+			<real>800</real>
 		</dict>
 		<key>1B3862E4-62B6-4E4F-995C-FDF92221C3AE</key>
 		<dict>
 			<key>xpos</key>
-			<integer>950</integer>
+			<real>950</real>
 			<key>ypos</key>
-			<integer>180</integer>
+			<real>180</real>
 		</dict>
 		<key>1D1CB8B2-2241-419B-BFB4-26D816BEC93F</key>
 		<dict>
 			<key>xpos</key>
-			<integer>445</integer>
+			<real>445</real>
 			<key>ypos</key>
-			<integer>460</integer>
+			<real>460</real>
 		</dict>
 		<key>1D523972-18B5-4522-951E-44B484A6C590</key>
 		<dict>
 			<key>xpos</key>
-			<integer>945</integer>
+			<real>945</real>
 			<key>ypos</key>
-			<integer>955</integer>
+			<real>955</real>
 		</dict>
 		<key>1E867EF1-D712-446F-8C78-889387210529</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1290</integer>
+			<real>1290</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>22A54D55-762F-444A-89A0-8BFBF95F264F</key>
 		<dict>
 			<key>xpos</key>
-			<integer>75</integer>
+			<real>75</real>
 			<key>ypos</key>
-			<integer>1095</integer>
+			<real>1095</real>
 		</dict>
 		<key>237DDB28-42BE-45FC-9017-CCE481F1BDB7</key>
 		<dict>
 			<key>xpos</key>
-			<integer>430</integer>
+			<real>430</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>24622FAB-A35D-4D0E-8743-23CAA9135E87</key>
 		<dict>
 			<key>xpos</key>
-			<integer>455</integer>
+			<real>455</real>
 			<key>ypos</key>
-			<integer>985</integer>
+			<real>985</real>
 		</dict>
 		<key>323B4651-960B-4E68-81D9-678692A70188</key>
 		<dict>
 			<key>xpos</key>
-			<integer>600</integer>
+			<real>600</real>
 			<key>ypos</key>
-			<integer>180</integer>
+			<real>180</real>
 		</dict>
 		<key>3B5D0DB8-BC03-4C61-82E9-5F82677C0EF4</key>
 		<dict>
 			<key>xpos</key>
-			<integer>35</integer>
+			<real>35</real>
 			<key>ypos</key>
-			<integer>595</integer>
+			<real>595</real>
 		</dict>
 		<key>407BDA79-1EFB-4196-8095-614756168038</key>
 		<dict>
 			<key>xpos</key>
-			<integer>285</integer>
+			<real>285</real>
 			<key>ypos</key>
-			<integer>1090</integer>
+			<real>1090</real>
 		</dict>
 		<key>439F996B-7F72-4395-9552-3D7D63255EF3</key>
 		<dict>
 			<key>xpos</key>
-			<integer>445</integer>
+			<real>445</real>
 			<key>ypos</key>
-			<integer>590</integer>
+			<real>590</real>
 		</dict>
 		<key>4A2C10C6-084C-4101-A584-6C440EA5FC98</key>
 		<dict>
 			<key>xpos</key>
-			<integer>600</integer>
+			<real>600</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>4CC2E906-3376-49BB-AB31-D09E72CD45CE</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1125</integer>
+			<real>1125</real>
 			<key>ypos</key>
-			<integer>515</integer>
+			<real>515</real>
 		</dict>
 		<key>51F5CE86-675F-46A5-85B6-50E0BA817FC2</key>
 		<dict>
 			<key>xpos</key>
-			<integer>30</integer>
+			<real>30</real>
 			<key>ypos</key>
-			<integer>330</integer>
+			<real>330</real>
 		</dict>
 		<key>54266705-A1E1-44A5-8B3A-8D07943582F4</key>
 		<dict>
 			<key>xpos</key>
-			<integer>785</integer>
+			<real>785</real>
 			<key>ypos</key>
-			<integer>955</integer>
+			<real>955</real>
 		</dict>
 		<key>5BC619A7-7498-46E4-B481-AB8EF5AD629C</key>
 		<dict>
 			<key>xpos</key>
-			<integer>90</integer>
+			<real>90</real>
 			<key>ypos</key>
-			<integer>1315</integer>
+			<real>1315</real>
 		</dict>
 		<key>5CDF905F-9A9B-4401-AAE3-D714F9FEA4CB</key>
 		<dict>
 			<key>xpos</key>
-			<integer>190</integer>
+			<real>190</real>
 			<key>ypos</key>
-			<integer>330</integer>
+			<real>330</real>
 		</dict>
 		<key>657E1ADA-89B3-44F7-B030-41D5C415CD3C</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1225</integer>
+			<real>1225</real>
 			<key>ypos</key>
-			<integer>525</integer>
+			<real>525</real>
 		</dict>
 		<key>6E8DAED4-7772-4E57-90AC-497A024E247C</key>
 		<dict>
 			<key>xpos</key>
-			<integer>610</integer>
+			<real>610</real>
 			<key>ypos</key>
-			<integer>570</integer>
+			<real>570</real>
 		</dict>
 		<key>78CD8F8C-F7DD-4C40-94B5-4FB94649DF4D</key>
 		<dict>
 			<key>xpos</key>
-			<integer>790</integer>
+			<real>790</real>
 			<key>ypos</key>
-			<integer>330</integer>
+			<real>330</real>
 		</dict>
 		<key>7B32E69E-2CD1-49A6-A497-3DA5F1E988D2</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1105</integer>
+			<real>1105</real>
 			<key>ypos</key>
-			<integer>985</integer>
+			<real>985</real>
 		</dict>
 		<key>806397BD-0229-419D-8E5A-18BFC0D1CA08</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1300</integer>
+			<real>1300</real>
 			<key>ypos</key>
-			<integer>525</integer>
+			<real>525</real>
 		</dict>
 		<key>82FA4B07-F6F6-49DF-A2CB-299E11657DD1</key>
 		<dict>
 			<key>xpos</key>
-			<integer>190</integer>
+			<real>190</real>
 			<key>ypos</key>
-			<integer>180</integer>
+			<real>180</real>
 		</dict>
 		<key>8898C0FA-E85C-4C8D-8DD5-F897B36DA177</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1115</integer>
+			<real>1115</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>88EB7067-E802-4345-B4B5-F312C9C1B22F</key>
 		<dict>
 			<key>xpos</key>
-			<integer>950</integer>
+			<real>950</real>
 			<key>ypos</key>
-			<integer>330</integer>
+			<real>330</real>
 		</dict>
 		<key>8985A2C9-9BC0-484F-B9CD-51119C8CC138</key>
 		<dict>
 			<key>xpos</key>
-			<integer>950</integer>
+			<real>950</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>8E430881-8B78-4B6E-9E72-6A80D0E7F8B3</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1555</integer>
+			<real>1555</real>
 			<key>ypos</key>
-			<integer>495</integer>
+			<real>495</real>
 		</dict>
 		<key>8E6765C1-6380-4416-AD0F-517F76E8AFD9</key>
 		<dict>
 			<key>xpos</key>
-			<integer>790</integer>
+			<real>790</real>
 			<key>ypos</key>
-			<integer>180</integer>
+			<real>180</real>
 		</dict>
 		<key>94516A41-2DE5-4143-ADAB-77091E855407</key>
 		<dict>
 			<key>xpos</key>
-			<integer>945</integer>
+			<real>945</real>
 			<key>ypos</key>
-			<integer>800</integer>
+			<real>800</real>
 		</dict>
 		<key>984D0CAD-970F-41FE-A415-0E450CF6AB64</key>
 		<dict>
 			<key>xpos</key>
-			<integer>800</integer>
+			<real>800</real>
 			<key>ypos</key>
-			<integer>495</integer>
+			<real>495</real>
 		</dict>
 		<key>9BC020A0-E6C1-43EA-97D2-53583BC37A97</key>
 		<dict>
 			<key>xpos</key>
-			<integer>30</integer>
+			<real>30</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>9DFBAEDD-06B9-43DE-8ACE-E46A2D0BBD19</key>
 		<dict>
 			<key>xpos</key>
-			<integer>945</integer>
+			<real>945</real>
 			<key>ypos</key>
-			<integer>650</integer>
+			<real>650</real>
 		</dict>
 		<key>A2D588C0-BDD4-417C-8DA0-4F2FDAA01103</key>
 		<dict>
 			<key>xpos</key>
-			<integer>430</integer>
+			<real>430</real>
 			<key>ypos</key>
-			<integer>180</integer>
+			<real>180</real>
 		</dict>
 		<key>ACEA2B07-2047-4261-95BB-E74CB8355C74</key>
 		<dict>
 			<key>xpos</key>
-			<integer>785</integer>
+			<real>785</real>
 			<key>ypos</key>
-			<integer>800</integer>
+			<real>800</real>
 		</dict>
 		<key>B0A91208-693A-45D5-A761-3E3F4B893933</key>
 		<dict>
 			<key>xpos</key>
-			<integer>475</integer>
+			<real>475</real>
 			<key>ypos</key>
-			<integer>1235</integer>
+			<real>1235</real>
 		</dict>
 		<key>B54D2E3B-BB66-40F0-8E97-C3B4008254B2</key>
 		<dict>
 			<key>xpos</key>
-			<integer>350</integer>
+			<real>350</real>
 			<key>ypos</key>
-			<integer>210</integer>
+			<real>210</real>
 		</dict>
 		<key>BAF848D8-C13D-4A24-9776-6FBA5DF3DCE6</key>
 		<dict>
 			<key>xpos</key>
-			<integer>430</integer>
+			<real>430</real>
 			<key>ypos</key>
-			<integer>330</integer>
+			<real>330</real>
 		</dict>
 		<key>C09B4A10-25BE-4D50-967C-1A64533C3B88</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1355</integer>
+			<real>1355</real>
 			<key>ypos</key>
-			<integer>955</integer>
+			<real>955</real>
 		</dict>
 		<key>C6615E59-0437-4008-BD26-9C64A86842EA</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1120</integer>
+			<real>1120</real>
 			<key>ypos</key>
-			<integer>650</integer>
+			<real>650</real>
 		</dict>
 		<key>C938690E-3E39-407D-BC08-3B6E8ECC87B3</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1185</integer>
+			<real>1185</real>
 			<key>ypos</key>
-			<integer>955</integer>
+			<real>955</real>
 		</dict>
 		<key>D5EF7CBD-EB06-4516-AA43-8B83D0939530</key>
 		<dict>
 			<key>xpos</key>
-			<integer>600</integer>
+			<real>600</real>
 			<key>ypos</key>
-			<integer>330</integer>
+			<real>330</real>
 		</dict>
 		<key>DB1FDBCB-0771-4996-AD94-2C6FCF4166C6</key>
 		<dict>
 			<key>xpos</key>
-			<integer>950</integer>
+			<real>950</real>
 			<key>ypos</key>
-			<integer>495</integer>
+			<real>495</real>
 		</dict>
 		<key>DE13C0FD-DB20-4E38-AE84-8E7C03F46EE8</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1185</integer>
+			<real>1185</real>
 			<key>ypos</key>
-			<integer>800</integer>
+			<real>800</real>
 		</dict>
 		<key>E40DABBE-04EF-4A8D-9F82-7998B9276143</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1385</integer>
+			<real>1385</real>
 			<key>ypos</key>
-			<integer>495</integer>
+			<real>495</real>
 		</dict>
 		<key>E5504A33-763E-455A-BE9D-D5E4F8CDE8C8</key>
 		<dict>
 			<key>xpos</key>
-			<integer>195</integer>
+			<real>195</real>
 			<key>ypos</key>
-			<integer>460</integer>
+			<real>460</real>
 		</dict>
 		<key>E9185D30-76E3-4BF8-BDF6-15309AA72290</key>
 		<dict>
 			<key>xpos</key>
-			<integer>190</integer>
+			<real>190</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>EB6272D8-215E-4191-8245-CA9F0613B24C</key>
 		<dict>
 			<key>xpos</key>
-			<integer>290</integer>
+			<real>290</real>
 			<key>ypos</key>
-			<integer>1225</integer>
+			<real>1225</real>
 		</dict>
 		<key>EDDC282B-747F-4DDC-BDBD-49EA365B5BB1</key>
 		<dict>
 			<key>xpos</key>
-			<integer>65</integer>
+			<real>65</real>
 			<key>ypos</key>
-			<integer>965</integer>
+			<real>965</real>
 		</dict>
 		<key>EFBB07DC-2E97-491F-95B0-B31CE2C124CA</key>
 		<dict>
 			<key>xpos</key>
-			<integer>450</integer>
+			<real>450</real>
 			<key>ypos</key>
-			<integer>715</integer>
+			<real>715</real>
 		</dict>
 		<key>EFBF6AB3-1C0C-437E-8BD1-32904705AB62</key>
 		<dict>
 			<key>xpos</key>
-			<integer>1105</integer>
+			<real>1105</real>
 			<key>ypos</key>
-			<integer>830</integer>
+			<real>830</real>
 		</dict>
 		<key>EFD808B4-CFD8-4A8A-A456-CCAA3BE50C0B</key>
 		<dict>
 			<key>xpos</key>
-			<integer>790</integer>
+			<real>790</real>
 			<key>ypos</key>
-			<integer>30</integer>
+			<real>30</real>
 		</dict>
 		<key>F0B730C9-47D9-49F7-84B1-327113DDF6E9</key>
 		<dict>
 			<key>xpos</key>
-			<integer>35</integer>
+			<real>35</real>
 			<key>ypos</key>
-			<integer>460</integer>
+			<real>460</real>
 		</dict>
 		<key>F1593634-29B2-49EE-A175-6702794F2F0B</key>
 		<dict>
 			<key>xpos</key>
-			<integer>30</integer>
+			<real>30</real>
 			<key>ypos</key>
-			<integer>180</integer>
+			<real>180</real>
 		</dict>
 		<key>F69C9C93-A9AD-4FCA-B9F2-6B52000AD9D2</key>
 		<dict>
 			<key>xpos</key>
-			<integer>465</integer>
+			<real>465</real>
 			<key>ypos</key>
-			<integer>865</integer>
+			<real>865</real>
 		</dict>
 	</dict>
+	<key>userconfigurationconfig</key>
+	<array/>
 	<key>variables</key>
 	<dict>
+		<key>JNANA_FILE</key>
+		<string>/Users/gary/Library/Mobile Documents/3L68KQB4HG~com~readdle~CommonDocuments/Documents/Inde Shruti &amp; Smrti/_todo Argument and Design_ The Unity of the Mahābhārata - Vishwa Adluri &amp; Joydeep Bagchee (Brill's Indological Library).pdf</string>
 		<key>USE_JNANA2</key>
 		<string>false</string>
+		<key>activeApp</key>
+		<string>Buddhi</string>
 	</dict>
+	<key>variablesdontexport</key>
+	<array>
+		<string>JNANA_FILE</string>
+		<string>activeApp</string>
+	</array>
 	<key>version</key>
 	<string>1.0</string>
 	<key>webaddress</key>

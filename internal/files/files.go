@@ -2,128 +2,141 @@ package files
 
 import (
 	"database/sql"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
 	"jnana/internal/database"
 	bookFile "jnana/internal/file"
 	"jnana/internal/fulltext"
 	"jnana/internal/util"
-	"jnana/models"
-	"os/exec"
-	"regexp"
 
-	"github.com/volatiletech/null/v8"
-	"github.com/volatiletech/sqlboiler/v4/queries"
-	"github.com/volatiletech/sqlboiler/v4/queries/qm"
-
-	"fmt"
-	"github.com/campoy/unique"
 	"github.com/djherbis/times"
-	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
-	"log"
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
 )
 
-// All get all files, used for update
-func All(db *database.Database) ([]*models.File, error) {
-	var files []*models.File
-	var err error
-
-	files, err = models.Files(qm.SQL("SELECT * FROM file")).All(db.Ctx, db.Db)
-	return files, err
+type File struct {
+	ID           int64
+	Path         string
+	Name         string
+	Format       int
+	Size         int64
+	Title        sql.NullString
+	Creator      sql.NullString
+	Subject      sql.NullString
+	Publisher    sql.NullString
+	Language     sql.NullString
+	Description  sql.NullString
+	DateCreated  time.Time
+	DateModified time.Time
+	DateAccessed sql.NullTime
+	Hash         string
+	Inode        sql.NullString
 }
 
-// CoverForFile creates thumbnails using ImageMagick
-// 160x160 - 80x80 2x
-// 7.x: magick convert -resize 160x160 -background transparent -colorspace srgb -depth 8 -gravity center -extent 160x160 -strip  …
-func CoverForFile(fileRecord *models.File, coversCacheDir string) bool {
-	var err error
-	coverPath := filepath.Join(coversCacheDir, strconv.FormatInt(fileRecord.ID, 10)+".png")
+const fileSelectCols = `id, path, name, format, size, title, creator, subject, publisher, language, description, date_created, date_modified, date_accessed, hash, inode`
 
-	_, err = os.Stat(coverPath)
-	if !os.IsNotExist(err) {
-		return true
-	} else {
-		_ = util.Notification("File ID: " + strconv.FormatInt(fileRecord.ID, 10) + ".png")
+func scanFile(scanner interface{ Scan(dest ...any) error }) (*File, error) {
+	var f File
+	err := scanner.Scan(
+		&f.ID, &f.Path, &f.Name, &f.Format, &f.Size,
+		&f.Title, &f.Creator, &f.Subject, &f.Publisher,
+		&f.Language, &f.Description,
+		&f.DateCreated, &f.DateModified, &f.DateAccessed,
+		&f.Hash, &f.Inode,
+	)
+	if err != nil {
+		return nil, err
 	}
-
-	// create thumbnail
-
-	// check for new file
-	_, errFile := os.Stat(coverPath)
-	if !os.IsNotExist(errFile) {
-		return true
-	} else {
-		return false
-	}
+	return &f, nil
 }
 
-func Get(db *database.Database, book string, check bool) (*models.File, bool, error) {
-	var file *models.File
-	var err error
-	var hash string
-	changed := false // return value, to later recheck bookmarks
+func All(db *database.Database) ([]*File, error) {
+	rows, err := db.Db.QueryContext(db.Ctx, `SELECT `+fileSelectCols+` FROM file`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 
-	// first lookup by file path
-	file, err = GetFromPath(db, book)
+	var files []*File
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
+}
 
-	// not found, possible file moved, look up by file hash
+func GetFromPath(db *database.Database, book string) (*File, error) {
+	row := db.Db.QueryRowContext(db.Ctx, `SELECT `+fileSelectCols+` FROM file WHERE path = ? LIMIT 1`, book)
+	return scanFile(row)
+}
+
+func GetFromHash(db *database.Database, hash string) (*File, error) {
+	row := db.Db.QueryRowContext(db.Ctx, `SELECT `+fileSelectCols+` FROM file WHERE hash = ? LIMIT 1`, hash)
+	return scanFile(row)
+}
+
+func GetFromInode(db *database.Database, inode string) (*File, error) {
+	row := db.Db.QueryRowContext(db.Ctx, `SELECT `+fileSelectCols+` FROM file WHERE inode = ? LIMIT 1`, inode)
+	return scanFile(row)
+}
+
+func Get(db *database.Database, book string, check bool) (*File, bool, error) {
+	changed := false
+
+	file, err := GetFromPath(db, book)
 	if err == sql.ErrNoRows {
-		hash, err = util.FileHash(book)
-		file, err = GetFromHash(db, hash)
+		if hash, herr := util.FileHash(book); herr == nil {
+			file, err = GetFromHash(db, hash)
+		}
 	}
 
-	// not found by path or hash, create new
+	if err == sql.ErrNoRows {
+		var stat syscall.Stat_t
+		if serr := syscall.Stat(book, &stat); serr == nil {
+			file, err = GetFromInode(db, strconv.FormatUint(stat.Ino, 10))
+		}
+	}
+
 	if err == sql.ErrNoRows {
 		file, err = New(db, book)
-		if err != nil {
-			return file, true, err
+		return file, true, err
+	}
+	if err != nil {
+		return nil, false, err
+	}
+
+	if file != nil && file.ID != 0 && book != file.Path {
+		if _, serr := os.Stat(file.Path); os.IsNotExist(serr) {
+			_ = util.Notification("File moved: " + file.Path)
+			file.Path = book
+			return file, false, Update(db, *file)
 		}
-	} else if file != nil {
-		if file.ID != 0 && book != file.Path {
-			// found by hash, verify not dupe
-			if _, err = os.Stat(file.Path); err != nil {
-				if os.IsNotExist(err) {
-					// old path doesn't exist, moved, same hash
-					_ = util.Notification("File moved: " + file.Path)
-					file.Path = book
-					err = Update(db, *file)
-					// hash match, no changes needed
-					return file, false, err
-				}
-			} else {
-				// check file exists, or notification will be triggered if not
-				if _, err = os.Stat(book); err != nil {
-					if !os.IsNotExist(err) {
-						_ = util.Notification("Dupe of: " + file.Path)
-						check = false
-					}
-				}
-			}
+		if _, serr := os.Stat(book); serr == nil {
+			_ = util.Notification("Dupe of: " + file.Path)
+			check = false
 		}
 	}
 
-	// not created, check if different
-	// NOTE: run each time with file and file filtered bookmarks, try to speed up
-	if check == true && file != nil {
-		// check book changed against date in database
-		stat, err := os.Stat(book)
-		if err != nil {
-			return file, false, err
+	if check && file != nil {
+		stat, serr := os.Stat(book)
+		if serr != nil {
+			return file, false, serr
 		}
 		modDate := stat.ModTime().UTC().Truncate(time.Second)
-
-		if err != nil {
-			fmt.Println("date error:", err)
-		}
-
 		if modDate.After(file.DateModified) {
-			//date different, check hash value
 			changed = true
-			file.Hash, _ = util.FileHash(book)
+			if hash, herr := util.FileHash(book); herr == nil {
+				file.Hash = hash
+			}
 			file.DateModified = modDate
 			err = Update(db, *file)
 		}
@@ -131,366 +144,324 @@ func Get(db *database.Database, book string, check bool) (*models.File, bool, er
 	return file, changed, err
 }
 
-// GetFromPath Look for existing record by file path
-// return columns needed by Get, all in case of update
-func GetFromPath(db *database.Database, book string) (*models.File, error) {
-	file, err := models.Files(qm.Where("path = ?", book)).One(db.Ctx, db.Db)
-	return file, err
-}
-
-// GetFromHash look for existing by file hash (sha256)
-// return columns needed by Get, all in case of update
-func GetFromHash(db *database.Database, hash string) (*models.File, error) {
-	file, err := models.Files(qm.Where("hash = ?", hash)).One(db.Ctx, db.Db)
-	return file, err
-}
-
-// New create new file entry.
-// models.File struct comes in with only path.
-// Required fields: path, name, format, created, modified, hash
-func New(db *database.Database, book string) (*models.File, error) {
+func New(db *database.Database, book string) (*File, error) {
 	stat, err := os.Stat(book)
 	if err != nil {
-		return &models.File{}, err
+		return nil, err
 	}
-	// format string for insert, strange set then get by format doesn't work
+
 	dateModified := stat.ModTime().UTC().Truncate(time.Millisecond)
-	hash, _ := util.FileHash(book)
+	hash, err := util.FileHash(book)
+	if err != nil {
+		return nil, err
+	}
 
 	f := bookFile.File{}
-	if err = f.Init(book); err != nil {
-		return &models.File{}, err
+	if err := f.Init(book); err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var dateCreated time.Time
+	var dateAccessed sql.NullTime
+	if t, err := times.Stat(book); err == nil {
+		if t.HasBirthTime() {
+			dateCreated = t.BirthTime().UTC().Truncate(time.Millisecond)
+		}
+		dateAccessed = sql.NullTime{Time: t.AccessTime().UTC().Truncate(time.Millisecond), Valid: true}
 	}
 
-	t, err := times.Stat(book)
-	if err != nil {
-		log.Fatal(err.Error())
+	format := 1
+	if strings.EqualFold(filepath.Ext(book), ".pdf") {
+		format = 2
 	}
-	var dateCreated time.Time
-	if t.HasBirthTime() {
-		dateCreated = t.BirthTime().UTC().Truncate(time.Millisecond)
+
+	var inode sql.NullString
+	if sys, ok := stat.Sys().(*syscall.Stat_t); ok {
+		inode = sql.NullString{String: strconv.FormatUint(sys.Ino, 10), Valid: true}
 	}
 
 	tx, err := db.Db.BeginTx(db.Ctx, nil)
 	if err != nil {
-		return &models.File{}, err
+		return nil, err
 	}
 	defer tx.Rollback()
 
-	var format = 1
-	if strings.ToLower(filepath.Ext(book)[1:]) == "pdf" {
-		format = 2
-	}
-
-	//boil.DebugMode = true
-	//var newFile = &models.File{}
-	//newFile.Path = book
-	//newFile.Name = filepath.Base(book)
-	//newFile.Format = format
-	//newFile.Size = stat.Size()
-	//newFile.Title = null.StringFrom(strings.TrimSpace(f.Title))
-	//newFile.Creator = null.StringFrom(strings.TrimSpace(f.Creator))
-	//newFile.Subject = null.StringFrom(strings.TrimSpace(f.Subject))
-	//newFile.DateCreated = dateCreated
-	//newFile.DateModified = dateModified
-	//newFile.DateAccessed = null.TimeFrom(t.AccessTime().UTC().Truncate(time.Millisecond))
-	//newFile.Hash = hash
-	//
-	//err = newFile.Insert(db.Ctx, db.Db, boil.Infer())
-	//if err != nil {
-	//	panic(err)
-	//}
-
-	_, _ = queries.Raw("INSERT INTO file (path, name, format, size, title, creator, subject, date_created, date_modified, date_accessed, hash) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	res, err := tx.ExecContext(db.Ctx, `
+		INSERT INTO file (path, name, format, size, title, creator, subject, publisher, date_created, date_modified, date_accessed, hash, inode)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		book,
 		filepath.Base(book),
 		format,
 		stat.Size(),
-		null.StringFrom(f.Title),
-		null.StringFrom(f.Creator),
-		null.StringFrom(f.Subject),
+		nullStr(strings.TrimSpace(f.Title)),
+		nullStr(strings.TrimSpace(f.Creator)),
+		nullStr(strings.TrimSpace(f.Subject)),
+		nullStr(strings.TrimSpace(f.Publisher)),
 		dateCreated,
 		dateModified,
-		null.TimeFrom(t.AccessTime().UTC().Truncate(time.Millisecond)),
-		hash).Exec(db.Db)
-
-	err = tx.Commit()
-
-	//err = f.file.Close() // TODO: invalid memory address or nil pointer, maybe closed in File?
-	if strings.HasSuffix(book, ".epub") {
-		f.Epub.Close()
+		dateAccessed,
+		hash,
+		inode,
+	)
+	if err != nil {
+		return nil, err
 	}
 
-	file, err := GetFromPath(db, book)
-	return file, err
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := fulltext.FileCreate(db.Ctx, tx, id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return GetFromPath(db, book)
 }
 
-// Recent list of recently opened files
-func Recent(db *database.Database) ([]*models.File, error) {
-	files, err := models.Files(qm.SQL("SELECT * FROM file ORDER BY date_accessed DESC LIMIT 50")).All(db.Ctx, db.Db)
-	return files, err
+func Recent(db *database.Database) ([]*File, error) {
+	rows, err := db.Db.QueryContext(db.Ctx, `SELECT `+fileSelectCols+` FROM file ORDER BY date_accessed DESC LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var files []*File
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
 }
 
-// Search all files from FTS5 table,
-// order by rank: name, title, creator, subject, publisher, description
-// Return results as slice of struct models.File, later prepped for Alfred script filter
-func Search(db *database.Database, query string) ([]*models.File, error) {
-	queryString := util.StringForSQLite(query)
-	var results []*models.File
+func Search(db *database.Database, query string) ([]*File, error) {
+	q := util.StringForSQLite(query)
+	if q == "" {
+		return Recent(db)
+	}
 
-	// NOTE: AND rank MATCH 'bm25(…)' ORDER BY rank faster than ORDER BY bm25(fts, …)
-	err := queries.Raw(`SELECT
-			file.id, file.path, file.name, file.format, file.title, file.subject
-			FROM file
-			JOIN file_search on file.id = file_search.rowid
-			WHERE file_search MATCH ?
-			AND rank MATCH 'bm25(10.0, 2.0, 2.0, 2.0, 2.0, 2.0)'
-			ORDER BY rank LIMIT 200`,
-		queryString).Bind(db.Ctx, db.Db, &results)
+	rows, err := db.Db.QueryContext(db.Ctx, `
+		SELECT file.id, file.path, file.name, file.format, file.title, file.creator, file.subject
+		FROM file
+		JOIN file_search ON file.id = file_search.rowid
+		WHERE file_search MATCH ?
+		ORDER BY bm25(file_search, 10.0, 2.0, 2.0, 2.0, 2.0, 2.0)
+		LIMIT 200`, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 
-	err = db.Db.Close()
-	return results, err
+	var results []*File
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(&f.ID, &f.Path, &f.Name, &f.Format, &f.Title, &f.Creator, &f.Subject); err != nil {
+			return nil, err
+		}
+		results = append(results, &f)
+	}
+	return results, rows.Err()
 }
 
-// Update on change of path, file name, or date modified
-func Update(db *database.Database, file models.File) error {
+func Update(db *database.Database, file File) error {
 	stat, err := os.Stat(file.Path)
 	if err != nil {
 		return err
 	}
-	t, err := times.Stat(file.Path)
-	if err != nil {
-		log.Fatal(err.Error())
+
+	var dateAccessed sql.NullTime
+	if t, err := times.Stat(file.Path); err == nil {
+		dateAccessed = sql.NullTime{Time: t.AccessTime().UTC(), Valid: true}
 	}
-	file.DateAccessed = null.TimeFrom(t.AccessTime().UTC())
+
+	var inode sql.NullString
+	if sys, ok := stat.Sys().(*syscall.Stat_t); ok {
+		inode = sql.NullString{String: strconv.FormatUint(sys.Ino, 10), Valid: true}
+	}
 
 	tx, err := db.Db.BeginTx(db.Ctx, nil)
-
-	// delete old FTS
-	oldFile, _ := models.Files(qm.Where("id = ?", file.ID)).One(db.Ctx, db.Db)
-	if compare(*oldFile, file) != true {
-		fulltext.FileDelete(db, file)
-		fulltext.BookmarksDelete(db, file)
-	}
-
-	// update record
-	_, err = queries.Raw(`UPDATE file SET
-			path = $1, name = $2, size = $3,
-			title = $4, creator = $5, subject = $6,
-			date_modified = $7, date_accessed = $8, hash = $9
-			WHERE id = $10`,
-		file.Path, filepath.Base(file.Path), stat.Size(),
-		file.Title.String, file.Creator.String, file.Subject.String,
-		file.DateModified, file.DateAccessed, file.Hash,
-		file.ID).Exec(db.Db)
-
-	// create new FTS
-	if compare(*oldFile, file) != true {
-		fulltext.FileCreate(db, file)
-		fulltext.BookmarksCreate(db, file)
-	}
-
-	err = tx.Commit()
 	if err != nil {
-		fmt.Println("error committing:", err)
+		return err
 	}
+	defer tx.Rollback()
+
+	if err := fulltext.FileDelete(db.Ctx, tx, file.ID); err != nil {
+		return err
+	}
+	if err := fulltext.BookmarksDelete(db.Ctx, tx, file.ID); err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(db.Ctx, `
+		UPDATE file SET
+			path = ?, name = ?, size = ?,
+			title = ?, creator = ?, subject = ?, publisher = ?,
+			date_modified = ?, date_accessed = ?, hash = ?, inode = ?
+		WHERE id = ?`,
+		file.Path, filepath.Base(file.Path), stat.Size(),
+		file.Title, file.Creator, file.Subject, file.Publisher,
+		file.DateModified, dateAccessed, file.Hash, inode,
+		file.ID,
+	)
+	if err != nil {
+		return err
+	}
+
+	if err := fulltext.FileCreate(db.Ctx, tx, file.ID); err != nil {
+		return err
+	}
+	if err := fulltext.BookmarksCreate(db.Ctx, tx, file.ID); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func UpdateDateAccessed(db *database.Database, file *File) error {
+	_, err := db.Db.ExecContext(db.Ctx, `UPDATE file SET date_accessed = ? WHERE id = ?`, time.Now().UTC(), file.ID)
 	return err
 }
 
-// UpdateDateAccessed update last opened
-func UpdateDateAccessed(db *database.Database, file *models.File) {
-	currentTime := time.Now().UTC()
-	_, _ = queries.Raw(`UPDATE file SET date_accessed = ? WHERE id = ?`,
-		currentTime, file.ID).Exec(db.Db)
-}
-
-// UpdateMetadata check for updates to metadata
-func UpdateMetadata(db *database.Database, file *models.File) (bool, error) {
-	var err error
-	if _, err = os.Stat(file.Path); err != nil {
+func UpdateMetadata(db *database.Database, file *File) (bool, error) {
+	if _, err := os.Stat(file.Path); err != nil {
 		return false, err
 	}
 	update := false
 
 	f := bookFile.File{}
-	if err = f.Init(file.Path); err != nil {
+	if err := f.Init(file.Path); err != nil {
 		return false, err
 	}
 
 	if file.Title.String != f.Title && f.Title != "" {
-		file.Title.String = f.Title
+		file.Title = nullStr(f.Title)
 		update = true
 	}
 	if file.Creator.String != f.Creator && f.Creator != "" {
-		file.Creator.String = f.Creator
+		file.Creator = nullStr(f.Creator)
 		update = true
 	}
-	if strings.HasSuffix(file.Path, "epub") {
-		if file.Publisher.String != f.Publisher && f.Publisher != "" {
-			file.Publisher.String = f.Publisher
-			update = true
-		}
+	if strings.HasSuffix(file.Path, ".epub") && file.Publisher.String != f.Publisher && f.Publisher != "" {
+		file.Publisher = nullStr(f.Publisher)
+		update = true
 	}
 
-	if update == true {
-		err = Update(db, *file)
-		if err == nil {
-			return true, err
-		}
+	if update {
+		return true, Update(db, *file)
 	}
-
-	return false, err
+	return false, nil
 }
 
 func GetCreators(oldCreators string) string {
 	var newCreators []string
 
-	// pre-process
-	oldCreators = strings.Replace(oldCreators, " and ", ", ", -1)
-	oldCreators = strings.Replace(oldCreators, " MA", "", -1)
-	oldCreators = strings.Replace(oldCreators, " MD", "", -1)
-	oldCreators = strings.Replace(oldCreators, ", Jr", " Jr", -1)
-	oldCreators = strings.Replace(oldCreators, "(EDT)", "", -1)
-	oldCreators = strings.Replace(oldCreators, "MBBS", "", -1)
-	oldCreators = strings.Replace(oldCreators, "PhD", "", -1)
-	oldCreators = strings.Replace(oldCreators, "PHD", "", -1)
+	oldCreators = strings.ReplaceAll(oldCreators, " and ", ", ")
+	oldCreators = strings.ReplaceAll(oldCreators, " MA", "")
+	oldCreators = strings.ReplaceAll(oldCreators, " MD", "")
+	oldCreators = strings.ReplaceAll(oldCreators, ", Jr", " Jr")
+	oldCreators = strings.ReplaceAll(oldCreators, "(EDT)", "")
+	oldCreators = strings.ReplaceAll(oldCreators, "MBBS", "")
+	oldCreators = strings.ReplaceAll(oldCreators, "PhD", "")
+	oldCreators = strings.ReplaceAll(oldCreators, "PHD", "")
 
-	// ProQuest and other libraries use `;` as delimiter
-	if strings.ContainsAny(oldCreators, ";") {
+	if strings.Contains(oldCreators, ";") {
 		academicCreators := util.StringSplitAny(oldCreators, ";")
-		for i := range academicCreators {
-			// reverse Last, First ...
-			if strings.Contains(academicCreators[i], ",") {
-				newCreator := strings.Split(academicCreators[i], ",")
-				newCreator[0], newCreator[1] = newCreator[1], newCreator[0]
-				academicCreators[i] = strings.Join(newCreator[:], " ")
+		for _, c := range academicCreators {
+			if strings.Contains(c, ",") {
+				parts := strings.Split(c, ",")
+				if len(parts) >= 2 {
+					parts[0], parts[1] = parts[1], parts[0]
+					c = strings.Join(parts, " ")
+				}
 			}
-
-			// add if not duplicate
-			if util.StringContains(newCreators, academicCreators[i]) == false {
-				newCreators = append(newCreators, academicCreators[i])
+			if !util.StringContains(newCreators, c) {
+				newCreators = append(newCreators, c)
 			}
 		}
 	} else {
 		newCreators = util.StringSplitAny(oldCreators, ",&")
 	}
 
+	space := regexp.MustCompile(`\s+`)
 	for i := range newCreators {
-		// remove double spaces
-		newCreators[i] = strings.TrimSpace(newCreators[i])
-		space := regexp.MustCompile(`\s+`)
-		newCreators[i] = space.ReplaceAllString(newCreators[i], " ")
+		newCreators[i] = space.ReplaceAllString(strings.TrimSpace(newCreators[i]), " ")
 	}
-
-	newCreators = util.ArrayRemoveEmpty(newCreators)
-	return strings.Join(newCreators[:], ", ")
+	return strings.Join(util.ArrayRemoveEmpty(newCreators), ", ")
 }
 
-// SetCreators set creators for file
-func SetCreators(db *database.Database, file *models.File, newCreators string) error {
-	var err error
-
+func SetCreators(db *database.Database, file *File, newCreators string) error {
 	if newCreators == file.Creator.String || newCreators == "" {
-		return err
+		return nil
 	}
-
-	newCreators = strings.Replace(newCreators, " and ", ", ", -1)
-
-	// set creators
+	newCreators = strings.ReplaceAll(newCreators, " and ", ", ")
 	calibreMeta := "/Applications/calibre.app/Contents/MacOS/ebook-meta"
 	if file.Format == 1 && util.FileExists(calibreMeta) {
-		if err = exec.Command(calibreMeta, file.Path, "-a", strings.Replace(newCreators, ",", " & ", -1)).Run(); err == nil {
-			file.Creator = null.StringFrom(newCreators)
-			err = Update(db, *file)
-			if err == nil {
-				util.Notification("Creators updated: " + file.Creator.String)
-			}
+		if err := exec.Command(calibreMeta, file.Path, "-a", strings.ReplaceAll(newCreators, ",", " & ")).Run(); err != nil {
+			return err
 		}
+		file.Creator = nullStr(newCreators)
+		if err := Update(db, *file); err != nil {
+			return err
+		}
+		_ = util.Notification("Creators updated: " + file.Creator.String)
 	}
-
-	return err
+	return nil
 }
 
-// UpdateISBN set ISBN for file
-func UpdateISBN(file *models.File, isbn string) error {
-	var err error
-
-	isbn = strings.Replace(isbn, "-", "", -1)
-	isbn = strings.TrimSpace(isbn)
-
-	if isbn == "" || len(isbn) != 13 {
-		return err
+func UpdateISBN(file *File, isbn string) error {
+	isbn = strings.TrimSpace(strings.ReplaceAll(isbn, "-", ""))
+	if len(isbn) != 13 {
+		return nil
 	}
-
-	// set ISBN
 	calibreMeta := "/Applications/calibre.app/Contents/MacOS/ebook-meta"
 	if file.Format == 1 && util.FileExists(calibreMeta) {
-		if err = exec.Command(calibreMeta, file.Path, "--isbn="+isbn).Run(); err == nil {
-			if err == nil {
-				err := util.Notification("ISBN updated: " + isbn)
-				if err != nil {
-					return err
-				}
-			}
+		if err := exec.Command(calibreMeta, file.Path, "--isbn="+isbn).Run(); err != nil {
+			return err
 		}
+		return util.Notification("ISBN updated: " + isbn)
 	}
-
-	return err
+	return nil
 }
 
-// UpdateSubject set subject/keywords for file
-func UpdateSubject(db *database.Database, file *models.File, subject string) error {
-	var err error
-
+func UpdateSubject(db *database.Database, file *File, subject string) error {
 	if subject == "" {
-		return err
+		return nil
 	}
-
-	terms := strings.Split(strings.ToLower(subject), ",")
-	s := bookFile.TrimMetadata(terms)
-
-	less := util.LessString(&s)
-	unique.Slice(&s, less)
-
+	s := bookFile.TrimMetadata(strings.Split(strings.ToLower(subject), ","))
+	slices.Sort(s)
+	s = slices.Compact(s)
 	newSubject := strings.Join(s, ", ")
-
 	if newSubject != file.Subject.String {
-		file.Subject = null.StringFrom(newSubject)
-		err = Update(db, *file)
+		file.Subject = nullStr(newSubject)
+		return Update(db, *file)
 	}
-
-	return err
+	return nil
 }
 
-// UpdateTitle set title for file
-func UpdateTitle(db *database.Database, file *models.File, newTitle string) error {
-	var err error
-
+func UpdateTitle(db *database.Database, file *File, newTitle string) error {
 	if newTitle == file.Title.String || newTitle == "" {
-		return err
+		return nil
 	}
-
-	// set title
 	calibreMeta := "/Applications/calibre.app/Contents/MacOS/ebook-meta"
 	if file.Format == 1 && util.FileExists(calibreMeta) {
-		// get title: " | head -n 1 | cut -d ':' -f2- | awk '{$1=$1};1'"
-		if err = exec.Command(calibreMeta, file.Path, "-t", strings.TrimSpace(newTitle)).Run(); err == nil {
-			file.Title = null.StringFrom(newTitle)
-			err = Update(db, *file)
-			if err == nil {
-				util.Notification("Title updated: " + file.Title.String)
-			}
+		if err := exec.Command(calibreMeta, file.Path, "-t", strings.TrimSpace(newTitle)).Run(); err != nil {
+			return err
 		}
+		file.Title = nullStr(newTitle)
+		if err := Update(db, *file); err != nil {
+			return err
+		}
+		_ = util.Notification("Title updated: " + file.Title.String)
 	}
-
-	return err
+	return nil
 }
 
-func compare(a, b models.File) bool {
-	if a == b {
-		return true
-	}
-
-	return cmp.Equal(a, b, cmpopts.IgnoreFields(models.File{}, "Path", "Format", "Size", "Language", "DateCreated",
-		"DateModified", "DateAccessed", "Hash"))
+func nullStr(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }
