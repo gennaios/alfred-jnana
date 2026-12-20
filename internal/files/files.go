@@ -2,6 +2,7 @@ package files
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,41 +90,73 @@ func GetFromInode(db *database.Database, inode string) (*File, error) {
 	return scanFile(row)
 }
 
+func inodeFromStat(info os.FileInfo) sql.NullString {
+	if info == nil {
+		return sql.NullString{}
+	}
+	if sys, ok := info.Sys().(*syscall.Stat_t); ok {
+		return sql.NullString{String: strconv.FormatUint(sys.Ino, 10), Valid: true}
+	}
+	return sql.NullString{}
+}
+
 func Get(db *database.Database, book string, check bool) (*File, bool, error) {
 	changed := false
 
 	file, err := GetFromPath(db, book)
-	if err == sql.ErrNoRows {
-		if hash, herr := util.FileHash(book); herr == nil {
-			file, err = GetFromHash(db, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		stat, statErr := os.Stat(book)
+		if statErr != nil {
+			return nil, false, statErr
 		}
-	}
 
-	if err == sql.ErrNoRows {
-		var stat syscall.Stat_t
-		if serr := syscall.Stat(book, &stat); serr == nil {
-			file, err = GetFromInode(db, strconv.FormatUint(stat.Ino, 10))
+		ino := inodeFromStat(stat)
+		if ino.Valid {
+			if candidate, ierr := GetFromInode(db, ino.String); ierr == nil && candidate != nil && candidate.ID != 0 {
+				if _, oldStatErr := os.Stat(candidate.Path); os.IsNotExist(oldStatErr) {
+					_ = util.Notification("File moved: " + candidate.Path)
+					candidate.Path = book
+					candidate.Size = stat.Size()
+					candidate.DateModified = stat.ModTime().UTC().Truncate(time.Second)
+					candidate.Inode = ino
+					if hash, herr := util.FileHash(book); herr == nil {
+						candidate.Hash = hash
+					}
+					if uerr := Update(db, *candidate); uerr != nil {
+						return nil, false, uerr
+					}
+					return candidate, true, nil
+				}
+			}
 		}
-	}
 
-	if err == sql.ErrNoRows {
-		file, err = New(db, book)
-		return file, true, err
-	}
-	if err != nil {
+		hash, herr := util.FileHash(book)
+		if herr == nil {
+			if candidate, herrLookup := GetFromHash(db, hash); herrLookup == nil && candidate != nil && candidate.ID != 0 {
+				if _, oldStatErr := os.Stat(candidate.Path); os.IsNotExist(oldStatErr) {
+					_ = util.Notification("File moved: " + candidate.Path)
+					candidate.Path = book
+					candidate.Size = stat.Size()
+					candidate.DateModified = stat.ModTime().UTC().Truncate(time.Second)
+					candidate.Inode = ino
+					if uerr := Update(db, *candidate); uerr != nil {
+						return nil, false, uerr
+					}
+					return candidate, true, nil
+				}
+				_ = util.Notification("Dupe of: " + candidate.Path)
+				file = candidate
+				check = false
+			} else {
+				file, err = New(db, book)
+				return file, true, err
+			}
+		} else {
+			file, err = New(db, book)
+			return file, true, err
+		}
+	} else if err != nil {
 		return nil, false, err
-	}
-
-	if file != nil && file.ID != 0 && book != file.Path {
-		if _, serr := os.Stat(file.Path); os.IsNotExist(serr) {
-			_ = util.Notification("File moved: " + file.Path)
-			file.Path = book
-			return file, false, Update(db, *file)
-		}
-		if _, serr := os.Stat(book); serr == nil {
-			_ = util.Notification("Dupe of: " + file.Path)
-			check = false
-		}
 	}
 
 	if check && file != nil {
@@ -132,12 +165,26 @@ func Get(db *database.Database, book string, check bool) (*File, bool, error) {
 			return file, false, serr
 		}
 		modDate := stat.ModTime().UTC().Truncate(time.Second)
-		if modDate.After(file.DateModified) {
-			changed = true
-			if hash, herr := util.FileHash(book); herr == nil {
-				file.Hash = hash
+		ino := inodeFromStat(stat)
+		metaChanged := stat.Size() != file.Size || !modDate.Equal(file.DateModified.UTC().Truncate(time.Second))
+		inoChanged := ino.Valid && file.Inode.String != ino.String
+
+		if metaChanged {
+			newHash, herr := util.FileHash(book)
+			if herr == nil {
+				if newHash != file.Hash {
+					changed = true
+					file.Hash = newHash
+				}
 			}
+			file.Size = stat.Size()
 			file.DateModified = modDate
+			if ino.Valid {
+				file.Inode = ino
+			}
+			err = Update(db, *file)
+		} else if inoChanged {
+			file.Inode = ino
 			err = Update(db, *file)
 		}
 	}
