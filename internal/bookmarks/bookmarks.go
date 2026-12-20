@@ -30,13 +30,15 @@ type SearchAllResult struct {
 	Name        string
 }
 
+// ForFile retrieves bookmarks for file, rehashing/re-parsing only when the file
+// is new, moved, or has a changed size/modification time.
 func ForFile(db *database.Database, file string) ([]*Bookmark, error) {
 	fileRecord, changed, err := files.Get(db, file, true)
 	if err != nil {
 		return nil, err
 	}
 
-	bms, err := listForFileID(db, fileRecord.ID)
+	bms, err := ListForFileID(db, fileRecord.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +48,7 @@ func ForFile(db *database.Database, file string) ([]*Bookmark, error) {
 		if err := f.Init(file); err != nil {
 			return bms, err
 		}
+		defer f.Close()
 		newBms, _ := f.Bookmarks()
 
 		if len(bms) == 0 {
@@ -58,7 +61,8 @@ func ForFile(db *database.Database, file string) ([]*Bookmark, error) {
 	return bms, err
 }
 
-func listForFileID(db *database.Database, fileID int64) ([]*Bookmark, error) {
+// ListForFileID returns all bookmarks for a given file ID without opening a write path.
+func ListForFileID(db *database.Database, fileID int64) ([]*Bookmark, error) {
 	rows, err := db.Db.QueryContext(db.Ctx, `
 		SELECT id, file_id, title, section, destination
 		FROM bookmark
@@ -185,7 +189,7 @@ func New(db *database.Database, fileID int64, bms []*bookFile.Bookmark) ([]*Book
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return listForFileID(db, fileID)
+	return ListForFileID(db, fileID)
 }
 
 func Update(db *database.Database, fileID int64, oldBms []*Bookmark, newBms []*bookFile.Bookmark) ([]*Bookmark, error) {
@@ -236,7 +240,7 @@ func Update(db *database.Database, fileID int64, oldBms []*Bookmark, newBms []*b
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return listForFileID(db, fileID)
+	return ListForFileID(db, fileID)
 }
 
 func bookmarksEqual(a []*Bookmark, b []*bookFile.Bookmark) bool {

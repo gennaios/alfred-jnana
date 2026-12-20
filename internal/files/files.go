@@ -509,6 +509,29 @@ func UpdateTitle(db *database.Database, file *File, newTitle string) error {
 	return nil
 }
 
+
+func DeleteFile(db *database.Database, fileID int64) error {
+	tx, err := db.Db.BeginTx(db.Ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := fulltext.BookmarksDelete(db.Ctx, tx, fileID); err != nil {
+		return err
+	}
+	if err := fulltext.FileDelete(db.Ctx, tx, fileID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(db.Ctx, `DELETE FROM bookmark WHERE file_id = ?`, fileID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(db.Ctx, `DELETE FROM file WHERE id = ?`, fileID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func nullStr(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: s != ""}
 }
