@@ -40,6 +40,8 @@ type File struct {
 	Inode        sql.NullString
 }
 
+var spaceRegexp = regexp.MustCompile(`\s+`)
+
 const fileSelectCols = `id, path, name, format, size, title, creator, subject, publisher, language, description, date_created, date_modified, date_accessed, hash, inode`
 
 func scanFile(scanner interface{ Scan(dest ...any) error }) (*File, error) {
@@ -200,7 +202,7 @@ func New(db *database.Database, book string) (*File, error) {
 		return nil, err
 	}
 
-	dateModified := stat.ModTime().UTC().Truncate(time.Millisecond)
+	dateModified := stat.ModTime().UTC().Truncate(time.Second)
 	hash, err := util.FileHash(book)
 	if err != nil {
 		return nil, err
@@ -388,6 +390,7 @@ func UpdateMetadata(db *database.Database, file *File) (bool, error) {
 	if err := f.Init(file.Path); err != nil {
 		return false, err
 	}
+	defer f.Close()
 
 	if file.Title.String != f.Title && f.Title != "" {
 		file.Title = nullStr(f.Title)
@@ -438,9 +441,8 @@ func GetCreators(oldCreators string) string {
 		newCreators = util.StringSplitAny(oldCreators, ",&")
 	}
 
-	space := regexp.MustCompile(`\s+`)
 	for i := range newCreators {
-		newCreators[i] = space.ReplaceAllString(strings.TrimSpace(newCreators[i]), " ")
+		newCreators[i] = spaceRegexp.ReplaceAllString(strings.TrimSpace(newCreators[i]), " ")
 	}
 	return strings.Join(util.ArrayRemoveEmpty(newCreators), ", ")
 }
