@@ -92,7 +92,7 @@ func bookmarksForFileFiltered2(file string, query string) {
 	}
 }
 
-func returnBookmarksForFileFiltered2(file string, bookmarks []*bookmarks.SearchAllResult2) {
+func returnBookmarksForFileFiltered2(file string, bookmarks []*SearchAllResult2) {
 	var icon *aw.Icon
 
 	if strings.HasSuffix(file, "pdf") {

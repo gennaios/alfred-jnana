@@ -49,7 +49,7 @@ func (db *Database2) GetFileId(file string) (int64, error) {
 
 		typ := stmt.ColumnType(0)
 		if typ != sqlite.SQLITE_INTEGER {
-			log.Println(`ColumnType(0)=%q, want %q`, typ, sqlite.SQLITE_INTEGER)
+			log.Printf("ColumnType(0)=%q, want %q", typ, sqlite.SQLITE_INTEGER)
 		}
 		fileId = stmt.ColumnInt64(0)
 	}
@@ -57,8 +57,8 @@ func (db *Database2) GetFileId(file string) (int64, error) {
 	return fileId, err
 }
 
-func (db *Database2) BookmarksForFileFiltered2(file string, query string) ([]*bookmarks.SearchAllResult2, error) {
-	var results []*bookmarks.SearchAllResult2
+func (db *Database2) BookmarksForFileFiltered2(file string, query string) ([]*SearchAllResult2, error) {
+	var results []*SearchAllResult2
 	queryString := stringForSQLite2(query)
 
 	fileId, err := db.GetFileId(file)
