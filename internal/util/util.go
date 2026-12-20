@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gen2brain/beeep"
@@ -28,6 +29,34 @@ func Exists(path string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// ICloudPlaceholderPath returns the macOS iCloud Drive placeholder path
+// (<dir>/.<filename>.icloud) if path lives under Library/Mobile Documents.
+func ICloudPlaceholderPath(path string) string {
+	if !strings.Contains(path, "Library/Mobile Documents") {
+		return ""
+	}
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	if base == "" || strings.HasPrefix(base, ".") {
+		return ""
+	}
+	return filepath.Join(dir, "."+base+".icloud")
+}
+
+// FileAvailableOrCloud reports whether path exists locally or has an iCloud
+// placeholder when offloaded.
+func FileAvailableOrCloud(path string) (local bool, offloaded bool) {
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return true, false
+	}
+	if placeholder := ICloudPlaceholderPath(path); placeholder != "" {
+		if info, err := os.Stat(placeholder); err == nil && !info.IsDir() {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func FileHash(path string) (string, error) {
@@ -74,6 +103,18 @@ func ArrayRemoveEmpty(slice []string) []string {
 	return out
 }
 
+func sanitizeFTSToken(tok string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch r {
+		case '"', '*', ':', '^', '(', ')', '{', '}', '[', ']', '+', '~', '?':
+			return -1
+		default:
+			return r
+		}
+	}, tok)
+	return strings.TrimSpace(cleaned)
+}
+
 func StringForSQLite(query string) string {
 	terms := strings.Fields(strings.TrimSpace(query))
 	if len(terms) == 0 {
@@ -83,13 +124,25 @@ func StringForSQLite(query string) string {
 	for _, term := range terms {
 		switch {
 		case strings.HasPrefix(term, "-") && len(term) > 1:
-			out = append(out, "NOT "+strings.TrimPrefix(term, "-")+"*")
+			neg := sanitizeFTSToken(strings.TrimPrefix(term, "-"))
+			if neg != "" {
+				esc := strings.ReplaceAll(neg, `"`, `""`)
+				out = append(out, `NOT "`+esc+`"*`)
+			}
 		case term == "AND" || term == "OR" || term == "NOT" || term == "and" || term == "or" || term == "not":
 			out = append(out, strings.ToUpper(term))
 		case strings.ContainsAny(term, ".-"):
-			out = append(out, `"`+term+`"*`)
+			safe := sanitizeFTSToken(term)
+			if safe != "" {
+				esc := strings.ReplaceAll(safe, `"`, `""`)
+				out = append(out, `"`+esc+`"*`)
+			}
 		default:
-			out = append(out, term+"*")
+			safe := sanitizeFTSToken(term)
+			if safe != "" {
+				esc := strings.ReplaceAll(safe, `"`, `""`)
+				out = append(out, `"`+esc+`"*`)
+			}
 		}
 	}
 	return fmt.Sprint(strings.Join(out, " "))
