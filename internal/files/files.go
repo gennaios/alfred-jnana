@@ -162,6 +162,9 @@ func Get(db *database.Database, book string, check bool) (*File, bool, error) {
 	if check && file != nil {
 		stat, serr := os.Stat(book)
 		if serr != nil {
+			if _, offloaded := util.FileAvailableOrCloud(book); offloaded {
+				return file, false, nil
+			}
 			return file, false, serr
 		}
 		modDate := stat.ModTime().UTC().Truncate(time.Second)
