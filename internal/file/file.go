@@ -160,13 +160,35 @@ type navOl struct {
 
 type navLi struct {
 	A   *struct {
-		Href  string `xml:"href,attr"`
-		Value string `xml:",chardata"`
+		Href     string `xml:"href,attr"`
+		InnerXML string `xml:",innerxml"`
 	} `xml:"a"`
 	Span *struct {
 		Value string `xml:",chardata"`
 	} `xml:"span"`
 	Ol *navOl `xml:"ol"`
+}
+
+func stripXMLTags(raw string) string {
+	if !strings.ContainsAny(raw, "<>") {
+		return strings.TrimSpace(raw)
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	inTag := false
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '<':
+			inTag = true
+		case '>':
+			inTag = false
+		default:
+			if !inTag {
+				b.WriteByte(raw[i])
+			}
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 func flattenNavOl(ol *navOl, baseDir string, section string, out *[]*Bookmark) {
@@ -176,7 +198,7 @@ func flattenNavOl(ol *navOl, baseDir string, section string, out *[]*Bookmark) {
 	for _, li := range ol.Lis {
 		var title, href string
 		if li.A != nil {
-			title = strings.TrimSpace(li.A.Value)
+			title = stripXMLTags(li.A.InnerXML)
 			href = strings.TrimSpace(li.A.Href)
 		} else if li.Span != nil {
 			title = strings.TrimSpace(li.Span.Value)
