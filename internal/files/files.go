@@ -40,8 +40,6 @@ type File struct {
 	Inode        sql.NullString
 }
 
-var spaceRegexp = regexp.MustCompile(`\s+`)
-
 const fileSelectCols = `id, path, name, format, size, title, creator, subject, publisher, language, description, date_created, date_modified, date_accessed, hash, inode`
 
 func scanFile(scanner interface{ Scan(dest ...any) error }) (*File, error) {
@@ -113,38 +111,39 @@ func Get(db *database.Database, book string, check bool) (*File, bool, error) {
 		}
 
 		ino := inodeFromStat(stat)
+		var computedHash string
+		hashComputed := false
+		ensureHash := func() (string, bool) {
+			if !hashComputed {
+				h, herr := util.FileHash(book)
+				hashComputed = true
+				if herr == nil {
+					computedHash = h
+				}
+			}
+			return computedHash, computedHash != ""
+		}
+
 		if ino.Valid {
 			if candidate, ierr := GetFromInode(db, ino.String); ierr == nil && candidate != nil && candidate.ID != 0 {
-				if _, oldStatErr := os.Stat(candidate.Path); os.IsNotExist(oldStatErr) {
-					_ = util.Notification("File moved: " + candidate.Path)
-					candidate.Path = book
-					candidate.Size = stat.Size()
-					candidate.DateModified = stat.ModTime().UTC().Truncate(time.Second)
-					candidate.Inode = ino
-					if hash, herr := util.FileHash(book); herr == nil {
-						candidate.Hash = hash
+				if local, offloaded := util.FileAvailableOrCloud(candidate.Path); !local && !offloaded {
+					if moved, merr := applyRelocatedFile(db, candidate, book, stat, ino, ensureHash); merr != nil {
+						return nil, false, merr
+					} else {
+						return moved, true, nil
 					}
-					if uerr := Update(db, *candidate); uerr != nil {
-						return nil, false, uerr
-					}
-					return candidate, true, nil
 				}
 			}
 		}
 
-		hash, herr := util.FileHash(book)
-		if herr == nil {
-			if candidate, herrLookup := GetFromHash(db, hash); herrLookup == nil && candidate != nil && candidate.ID != 0 {
-				if _, oldStatErr := os.Stat(candidate.Path); os.IsNotExist(oldStatErr) {
-					_ = util.Notification("File moved: " + candidate.Path)
-					candidate.Path = book
-					candidate.Size = stat.Size()
-					candidate.DateModified = stat.ModTime().UTC().Truncate(time.Second)
-					candidate.Inode = ino
-					if uerr := Update(db, *candidate); uerr != nil {
-						return nil, false, uerr
+		if h, ok := ensureHash(); ok {
+			if candidate, herrLookup := GetFromHash(db, h); herrLookup == nil && candidate != nil && candidate.ID != 0 {
+				if local, offloaded := util.FileAvailableOrCloud(candidate.Path); !local && !offloaded {
+					if moved, merr := applyRelocatedFile(db, candidate, book, stat, ino, ensureHash); merr != nil {
+						return nil, false, merr
+					} else {
+						return moved, true, nil
 					}
-					return candidate, true, nil
 				}
 				_ = util.Notification("Dupe of: " + candidate.Path)
 				file = candidate
@@ -202,7 +201,7 @@ func New(db *database.Database, book string) (*File, error) {
 		return nil, err
 	}
 
-	dateModified := stat.ModTime().UTC().Truncate(time.Second)
+	dateModified := stat.ModTime().UTC().Truncate(time.Millisecond)
 	hash, err := util.FileHash(book)
 	if err != nil {
 		return nil, err
@@ -390,7 +389,6 @@ func UpdateMetadata(db *database.Database, file *File) (bool, error) {
 	if err := f.Init(file.Path); err != nil {
 		return false, err
 	}
-	defer f.Close()
 
 	if file.Title.String != f.Title && f.Title != "" {
 		file.Title = nullStr(f.Title)
@@ -441,8 +439,9 @@ func GetCreators(oldCreators string) string {
 		newCreators = util.StringSplitAny(oldCreators, ",&")
 	}
 
+	space := regexp.MustCompile(`\s+`)
 	for i := range newCreators {
-		newCreators[i] = spaceRegexp.ReplaceAllString(strings.TrimSpace(newCreators[i]), " ")
+		newCreators[i] = space.ReplaceAllString(strings.TrimSpace(newCreators[i]), " ")
 	}
 	return strings.Join(util.ArrayRemoveEmpty(newCreators), ", ")
 }
@@ -535,6 +534,31 @@ func DeleteFile(db *database.Database, fileID int64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+
+func applyRelocatedFile(
+	db *database.Database,
+	candidate *File,
+	newPath string,
+	stat os.FileInfo,
+	ino sql.NullString,
+	ensureHash func() (string, bool),
+) (*File, error) {
+	_ = util.Notification("File moved: " + candidate.Path)
+	candidate.Path = newPath
+	candidate.Size = stat.Size()
+	candidate.DateModified = stat.ModTime().UTC().Truncate(time.Second)
+	if ino.Valid {
+		candidate.Inode = ino
+	}
+	if h, ok := ensureHash(); ok {
+		candidate.Hash = h
+	}
+	if uerr := Update(db, *candidate); uerr != nil {
+		return nil, uerr
+	}
+	return candidate, nil
 }
 
 func nullStr(s string) sql.NullString {
